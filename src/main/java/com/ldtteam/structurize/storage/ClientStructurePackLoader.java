@@ -10,7 +10,6 @@ import com.ldtteam.structurize.api.util.constant.Constants;
 import com.ldtteam.structurize.network.messages.NotifyServerAboutStructurePacksMessage;
 import com.ldtteam.structurize.network.messages.SyncSettingsToServer;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
-import com.ldtteam.structurize.util.IOPool;
 import com.ldtteam.structurize.util.JavaUtils;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
@@ -29,6 +28,8 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -57,6 +58,17 @@ public class ClientStructurePackLoader
     public static volatile ClientLoadingState loadingState = ClientLoadingState.LOADING;
 
     /**
+     * Special executor for pack sync to not deadlock with query executor.
+     */
+    private static final ExecutorService SYNC_EXECUTOR = Executors.newSingleThreadExecutor(runnable ->
+    {
+        final Thread thread = new Thread(runnable, "Structurize Pack Sync");
+        thread.setDaemon(true);
+        thread.setUncaughtExceptionHandler((t, e) -> Log.getLogger().error("Structurize pack sync thread errored!", e));
+        return thread;
+    });
+
+    /**
      * Called on client mod construction.
      */
     public static void onClientLoading()
@@ -77,7 +89,7 @@ public class ClientStructurePackLoader
 
         final Path gameFolder = Minecraft.getInstance().gameDirectory.toPath();
 
-        IOPool.execute(() ->
+        SYNC_EXECUTOR.execute(() ->
         {
             // This loads from the jar
             for (final Path modPath : modPaths)
@@ -163,11 +175,22 @@ public class ClientStructurePackLoader
             {
                 Log.getLogger().warn("Client logged off. Resetting Pack Meta and Reloading State");
                 loadingState = ClientLoadingState.LOADING;
+                StructurePacks.resetFinishedLoading();
                 StructurePacks.clearPacks();
                 RenderingCache.clear();
                 onClientLoading();
             }
         }
+    }
+
+    /**
+     * Mark the client sync as concluded and release everything waiting on the loading barrier.
+     */
+    private static void finishSync()
+    {
+        loadingState = ClientLoadingState.FINISHED_SYNCING;
+        StructurePacks.setFinishedLoading();
+        StructurePacks.ensureSelectedPack();
     }
 
     /**
@@ -182,9 +205,7 @@ public class ClientStructurePackLoader
         if (serverStructurePacks.isEmpty())
         {
             // Most likely single player. Skip.
-            loadingState = ClientLoadingState.FINISHED_SYNCING;
-            StructurePacks.setFinishedLoading();
-            StructurePacks.ensureSelectedPack();
+            finishSync();
             return;
         }
         
@@ -206,9 +227,7 @@ public class ClientStructurePackLoader
         if (!needsChanges)
         {
             // No new packs have be synced and no updated packs have to be synced.
-            loadingState = ClientLoadingState.FINISHED_SYNCING;
-            StructurePacks.setFinishedLoading();
-            StructurePacks.ensureSelectedPack();
+            finishSync();
         }
     }
 
@@ -268,36 +287,86 @@ public class ClientStructurePackLoader
         final String packName = Utils.getSafePackName(name);
         if (packName.isEmpty())
         {
+            if (!name.isEmpty())
+            {
+                Log.getLogger().warn("Server sent suspicious pack name: (ignoring). " + name);
+            }
+            payload.release();
+            if (eol)
+            {
+                finishSync();
+            }
             return;
         }
         Log.getLogger().warn("Received Structure pack from the Server: " + packName);
-        IOPool.execute(() ->
+
+        SYNC_EXECUTOR.execute(() ->
         {
-            final StructurePackMeta pack = StructurePacks.removePack(packName);
-            if (pack != null && !pack.isImmutable() && !JavaUtils.deleteDirectory(pack.getPath()))
+            try
             {
-                Log.getLogger().warn("Error trying to delete pack: ");
+                unpackTransferredPack(packName, payload);
             }
-
-            final Path structureFolder = Minecraft.getInstance().gameDirectory.toPath().resolve(BLUEPRINT_FOLDER).normalize();
-            final Path childPath = structureFolder.resolve(packName);
-            if (Files.isSymbolicLink(childPath))
+            catch (final Exception ex)
             {
-                return;
+                Log.getLogger().error("Failed to apply structure pack from the server: " + packName, ex);
             }
-
-            JavaUtils.deleteDirectory(childPath);
-
-            try (ZipInputStream zis = new ZipInputStream(new ByteBufInputStream(payload)))
+            finally
             {
-                ZipEntry zipEntry = zis.getNextEntry();
-
-                final Path rootPath = Files.createDirectory(childPath);
-                while (zipEntry != null)
+                payload.release();
+                if (eol)
                 {
-                    boolean isDirectory = zipEntry.isDirectory();
-                    Path newPath = zipSlipProtect(zipEntry, rootPath);
+                    finishSync();
+                }
+            }
+        });
+    }
 
+    /**
+     * Replace the local copy of a pack with the zipped payload received from the server and register it.
+     *
+     * @param packName the sanitized pack name.
+     * @param payload the zipped pack.
+     */
+    private static void unpackTransferredPack(final String packName, final ByteBuf payload)
+    {
+        final StructurePackMeta pack = StructurePacks.removePack(packName);
+        if (pack != null && !pack.isImmutable() && !JavaUtils.deleteDirectory(pack.getPath()))
+        {
+            Log.getLogger().warn("Error trying to delete pack: " + packName);
+        }
+
+        final Path structureFolder = Minecraft.getInstance().gameDirectory.toPath().resolve(BLUEPRINT_FOLDER).normalize();
+        final Path childPath = structureFolder.resolve(packName);
+        if (Files.isSymbolicLink(childPath))
+        {
+            Log.getLogger().warn("Refusing to overwrite symlinked pack folder: " + childPath);
+            return;
+        }
+
+        JavaUtils.deleteDirectory(childPath);
+
+        try (ZipInputStream zis = new ZipInputStream(new ByteBufInputStream(payload)))
+        {
+            ZipEntry zipEntry = zis.getNextEntry();
+
+            final Path rootPath = Files.createDirectory(childPath);
+            while (zipEntry != null)
+            {
+                boolean isDirectory = zipEntry.isDirectory();
+                final Path newPath;
+                try
+                {
+                    newPath = zipSlipProtect(zipEntry, rootPath);
+                }
+                catch (final InvalidPathException ex)
+                {
+                    Log.getLogger().warn("Skipping file with a name that is invalid on this system in pack {}: {}", packName, zipEntry.getName());
+                    zipEntry = zis.getNextEntry();
+                    continue;
+                }
+
+                try
+                {
                     if (isDirectory)
                     {
                         Files.createDirectories(newPath);
@@ -314,33 +383,30 @@ public class ClientStructurePackLoader
 
                         Files.copy(zis, newPath, StandardCopyOption.REPLACE_EXISTING);
                     }
-
-                    zipEntry = zis.getNextEntry();
                 }
-                zis.closeEntry();
-
-                final List<String> modList = new ArrayList<>();
-                for (IModInfo mod : ModList.get().getMods())
+                catch (final IOException ex)
                 {
-                    modList.add(mod.getModId());
+                    // e.g. Windows reserved names (CON, NUL, ...) or over-long paths: lose one scan, not the whole pack.
+                    Log.getLogger().warn("Failed to extract {} from pack {}", zipEntry.getName(), packName, ex);
                 }
 
-                // now load what we unzipped.
-                StructurePacks.discoverPackAtPath(rootPath, true, modList, false, LOCAL);
+                zipEntry = zis.getNextEntry();
             }
-            catch (final IOException ex)
+            zis.closeEntry();
+
+            final List<String> modList = new ArrayList<>();
+            for (IModInfo mod : ModList.get().getMods())
             {
-                Log.getLogger().error("Unable to read datapack from zip", ex);
+                modList.add(mod.getModId());
             }
 
-            payload.release();
-            if (eol)
-            {
-                loadingState = ClientLoadingState.FINISHED_SYNCING;
-                StructurePacks.setFinishedLoading();
-                StructurePacks.ensureSelectedPack();
-            }
-        });
+            // now load what we unzipped.
+            StructurePacks.discoverPackAtPath(rootPath, true, modList, false, LOCAL);
+        }
+        catch (final IOException ex)
+        {
+            Log.getLogger().error("Unable to read datapack from zip", ex);
+        }
     }
 
     public static Path zipSlipProtect(ZipEntry zipEntry, Path targetDir) throws IOException

@@ -143,7 +143,6 @@ public class ServerStructurePackLoader
                         // Request to remote schematic server for update if necessary.
                     }
                 }
-                loadingState = ServerLoadingState.FINISHED_LOADING;
             }
             catch (Throwable t)
             {
@@ -151,6 +150,7 @@ public class ServerStructurePackLoader
             }
             finally
             {
+                loadingState = ServerLoadingState.FINISHED_LOADING;
                 StructurePacks.setFinishedLoading();
             }
         });
@@ -231,15 +231,27 @@ public class ServerStructurePackLoader
         }
 
         IOPool.execute(() -> {
-            int index = 1;
+            final List<PackagedPack> packaged = new ArrayList<>();
             for (final StructurePackMeta pack : new ArrayList<>(missingPacks.values()))
             {
                 final ByteBuf outputBuf = zipPack(pack.getPath());
                 if (outputBuf != null)
                 {
-                    messageSendTasks.add(new PackagedPack(pack.getName(), uuid, outputBuf, index == missingPacks.size()));
+                    packaged.add(new PackagedPack(pack.getName(), uuid, outputBuf, false));
                 }
-                index++;
+            }
+
+            if (packaged.isEmpty())
+            {
+                // Send empty pack so that client can unlock.
+                messageSendTasks.add(new PackagedPack("", uuid, Unpooled.buffer(0), true));
+                return;
+            }
+
+            for (int i = 0; i < packaged.size(); i++)
+            {
+                final PackagedPack pack = packaged.get(i);
+                messageSendTasks.add(new PackagedPack(pack.structurePack, pack.player, pack.buf, i == packaged.size() - 1));
             }
         });
     }
@@ -254,7 +266,7 @@ public class ServerStructurePackLoader
         final ByteBuf buffer = Unpooled.buffer();
         try (ByteBufOutputStream stream = new ByteBufOutputStream(buffer))
         {
-            ZipOutputStream zos = new ZipOutputStream(stream);
+            final ZipOutputStream zos = new ZipOutputStream(stream);
             Files.walkFileTree(sourcePath, new SimpleFileVisitor<>()
             {
                 @Override
@@ -263,7 +275,7 @@ public class ServerStructurePackLoader
                 {
                     if (!sourcePath.equals(dir))
                     {
-                        zos.putNextEntry(new ZipEntry(sourcePath.relativize(dir) + "/"));
+                        zos.putNextEntry(new ZipEntry(sourcePath.relativize(dir).toString().replace('\\', '/') + "/"));
                         zos.closeEntry();
                     }
                     return FileVisitResult.CONTINUE;
@@ -273,12 +285,14 @@ public class ServerStructurePackLoader
                 @NotNull
                 public FileVisitResult visitFile(@NotNull final Path file, @NotNull final BasicFileAttributes attrs) throws IOException
                 {
-                    zos.putNextEntry(new ZipEntry(sourcePath.relativize(file).toString()));
+                    // Zip entry names must use '/', otherwise packs zipped on a Windows server unpack flat on Linux/macOS clients.
+                    zos.putNextEntry(new ZipEntry(sourcePath.relativize(file).toString().replace('\\', '/')));
                     Files.copy(file, zos);
                     zos.closeEntry();
                     return FileVisitResult.CONTINUE;
                 }
             });
+            zos.finish();
         }
         catch (IOException e)
         {
