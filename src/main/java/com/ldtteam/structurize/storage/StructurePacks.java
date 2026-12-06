@@ -97,6 +97,14 @@ public class StructurePacks
     }
 
     /**
+     * On re-entering a world, re-set barrier to go through sync process correctly again.
+     */
+    public static void resetFinishedLoading()
+    {
+        finishedLoading.close();
+    }
+
+    /**
      * Get the list of pack meta.
      * @return the pack meta set.
      */

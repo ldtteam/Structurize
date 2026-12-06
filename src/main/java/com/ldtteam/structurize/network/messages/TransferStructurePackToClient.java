@@ -56,7 +56,9 @@ public class TransferStructurePackToClient implements IMessage
     {
         buf.writeUtf(this.packname);
         buf.writeBoolean(this.eol);
-        buf.writeByteArray(this.payload.array());
+        final byte[] data = new byte[this.payload.readableBytes()];
+        this.payload.getBytes(this.payload.readerIndex(), data);
+        buf.writeByteArray(data);
         this.payload.release();
     }
 
