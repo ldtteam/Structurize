@@ -13,6 +13,7 @@ import com.ldtteam.structurize.storage.StructurePackMeta;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.util.IOPool;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import org.apache.commons.lang3.StringUtils;
 
@@ -281,7 +282,8 @@ public class WindowSwitchPack extends AbstractWindowSkeleton
                 if (obj1 instanceof String str)
                 {
                     rowPane.findPaneByID("box0").show();
-                    rowPane.findPaneOfTypeByID("category", Text.class).setText(Component.literal(StringUtils.capitalize(str)));
+                    rowPane.findPaneOfTypeByID("category", Text.class).setText(translateOrLiteral(
+                        keyify("structurize.gui.switchpack.category.", str), StringUtils.capitalize(str)));
                 }
             }
         });
@@ -289,8 +291,10 @@ public class WindowSwitchPack extends AbstractWindowSkeleton
 
     private static void fillForMeta(final Pane rowPane, final StructurePackMeta packMeta, final String side)
     {
-        rowPane.findPaneOfTypeByID("name" + side, Text.class).setText(Component.literal(packMeta.getName()));
-        rowPane.findPaneOfTypeByID("desc" + side, Text.class).setText(Component.literal(packMeta.getDesc()));
+        rowPane.findPaneOfTypeByID("name" + side, Text.class).setText(translateOrLiteral(
+            keyify("structurize.pack.name.", packMeta.getName()), packMeta.getName()));
+        rowPane.findPaneOfTypeByID("desc" + side, Text.class).setText(translateOrLiteral(
+            keyify("structurize.pack.desc.", packMeta.getName()), packMeta.getDesc()));
         StringBuilder author = new StringBuilder("Authors: ");
         for (int i = 0; i < packMeta.getAuthors().size(); i++)
         {
@@ -307,5 +311,30 @@ public class WindowSwitchPack extends AbstractWindowSkeleton
         }
 
         rowPane.findPaneOfTypeByID("select" + side, Button.class).setTextColor(ChatFormatting.BLACK.getColor());
+    }
+
+    /**
+     * Translates a data driven string (structure pack name, blueprint folder or pack owner) when a translation key exists.
+     *
+     * @param key      the translation key to check.
+     * @param fallback the literal text to display when no translation is available.
+     * @return the translated component, or the fallback as literal.
+     */
+    private static Component translateOrLiteral(final String key, final String fallback)
+    {
+        return I18n.exists(key) ? Component.translatable(key) : Component.literal(fallback);
+    }
+
+    /**
+     * Creates a translation key from a prefix and a free form name, e.g.
+     * "structurize.gui.buildtool.category." + "Carpentry" -> "structurize.gui.buildtool.category.carpentry".
+     *
+     * @param prefix the key prefix.
+     * @param name   the free form name.
+     * @return the translation key.
+     */
+    private static String keyify(final String prefix, final String name)
+    {
+        return prefix + name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_");
     }
 }

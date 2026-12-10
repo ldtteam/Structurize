@@ -22,6 +22,7 @@ import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
 import com.ldtteam.structurize.util.BlockInfo;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.*;
@@ -698,7 +699,7 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
                     final ButtonImage button = rowPane.findPaneOfTypeByID("level", ButtonImage.class);
                     rowPane.findPaneOfTypeByID("id", Text.class).setText(Component.literal(buttonId));
                     button.setImage(new ResourceLocation(MOD_ID, "textures/gui/buildtool/button_medium.png"), false);
-                    button.setText(Component.literal("Level: " + (index + (hasAlternatives ? 0 : 1))));
+                    button.setText(Component.translatable("structurize.gui.buildtool.level", index + (hasAlternatives ? 0 : 1)));
                     button.setTextColor(ChatFormatting.BLACK.getColor());
                 }
             }
@@ -745,7 +746,8 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
             }
             else
             {
-                img.setText(Component.literal(id.split("/")[id.split("/").length - 1]));
+                final String folderName = id.split("/")[id.split("/").length - 1];
+                img.setText(translateOrLiteral(keyify("structurize.gui.buildtool.category.", folderName), folderName));
             }
             img.setVisible(true);
 
@@ -1066,5 +1068,30 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
             this.type = type;
             this.data = data;
         }
+    }
+
+    /**
+     * Translates a data driven string (structure pack name, blueprint folder or pack owner) when a translation key exists.
+     *
+     * @param key      the translation key to check.
+     * @param fallback the literal text to display when no translation is available.
+     * @return the translated component, or the fallback as literal.
+     */
+    private static Component translateOrLiteral(final String key, final String fallback)
+    {
+        return I18n.exists(key) ? Component.translatable(key) : Component.literal(fallback);
+    }
+
+    /**
+     * Creates a translation key from a prefix and a free form name, e.g.
+     * "structurize.gui.buildtool.category." + "Carpentry" -> "structurize.gui.buildtool.category.carpentry".
+     *
+     * @param prefix the key prefix.
+     * @param name   the free form name.
+     * @return the translation key.
+     */
+    private static String keyify(final String prefix, final String name)
+    {
+        return prefix + name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_");
     }
 }
